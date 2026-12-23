@@ -1332,9 +1332,11 @@ class ZmqTest inherits QUnit::Test {
         ", "test");
 
         # Create a SandboxManager and attach it to the program
-        # Allow network access since this test is only about interrupt functionality
+        # Allow network access since this test is only about interrupt functionality; binds are checked against the
+        # bind policy, which defaults to deny, so it must be allowed for the setup bind to succeed
         SandboxManager sm();
         sm.setNetworkDefaultPolicy(True);
+        sm.setNetworkBindDefaultPolicy(True);
         p.setSandboxManager(sm);
 
         # Queue for communication with the sandboxed program
@@ -1418,14 +1420,7 @@ class ZmqTest inherits QUnit::Test {
             p.callFunction("test_bind");
         } catch (hash<ExceptionInfo> ex) {
             caught = True;
-            # Accept either NETWORK-ACCESS-DENIED (expected) or ZMQ-ENDPOINT-ERROR (network issue)
-            if (ex.err == "ZMQ-ENDPOINT-ERROR") {
-                if (m_options.verbose) {
-                    printf("Sandbox network test (bind block) skipped: %s: %s\n", ex.err, ex.desc);
-                }
-                testSkip("sandbox network test: network error");
-                return;
-            }
+            # a numeric loopback bind needs no network: the policy must refuse it with NETWORK-ACCESS-DENIED (no skip)
             assertEq("NETWORK-ACCESS-DENIED", ex.err, "bind to localhost blocked with correct error");
         }
         assertTrue(caught, "Bind to localhost was blocked");
@@ -1436,14 +1431,7 @@ class ZmqTest inherits QUnit::Test {
             p.callFunction("test_connect");
         } catch (hash<ExceptionInfo> ex) {
             caught = True;
-            # Accept either NETWORK-ACCESS-DENIED (expected) or ZMQ-ENDPOINT-ERROR (network issue)
-            if (ex.err == "ZMQ-ENDPOINT-ERROR") {
-                if (m_options.verbose) {
-                    printf("Sandbox network test (connect block) skipped: %s: %s\n", ex.err, ex.desc);
-                }
-                testSkip("sandbox network test: network error");
-                return;
-            }
+            # a numeric loopback connect needs no network: the policy must refuse it with NETWORK-ACCESS-DENIED (no skip)
             assertEq("NETWORK-ACCESS-DENIED", ex.err, "connect to localhost blocked with correct error");
         }
         assertTrue(caught, "Connect to localhost was blocked");
@@ -1472,9 +1460,11 @@ class ZmqTest inherits QUnit::Test {
         }
         assertTrue(caught, "IPC outside filesystem sandbox was blocked");
 
-        # Test that allowed operations work
+        # Test that allowed operations work; binds are checked against the bind policy (which defaults to deny even
+        # when connections are allowed), so the bind policy must be set to allow for a bind to succeed
         SandboxManager sm3();
-        sm3.setNetworkDefaultPolicy(True);  # Allow all by default
+        sm3.setNetworkDefaultPolicy(True);  # Allow connections by default
+        sm3.setNetworkBindDefaultPolicy(True);  # Allow binds by default
         Program p3(PO_NEW_STYLE | PO_STRICT_ARGS | PO_REQUIRE_TYPES);
         p3.loadModule("zmq");
         p3.parse("
@@ -1486,20 +1476,9 @@ class ZmqTest inherits QUnit::Test {
         ", "allowed_test");
         p3.setSandboxManager(sm3);
 
-        try {
-            int result = p3.callFunction("test_allowed_bind");
-            assertEq(1, result, "Bind with permissive sandbox works");
-        } catch (hash<ExceptionInfo> ex) {
-            # Handle network errors that may occur in sandboxed environments
-            if (ex.err == "ZMQ-ENDPOINT-ERROR") {
-                if (m_options.verbose) {
-                    printf("Sandbox network test (allowed bind) skipped: %s: %s\n", ex.err, ex.desc);
-                }
-                testSkip("sandbox network test: network error in sandboxed bind");
-            } else {
-                rethrow;
-            }
-        }
+        # a numeric loopback bind with the bind policy allowed needs no network and must succeed (no skip)
+        int result = p3.callFunction("test_allowed_bind");
+        assertEq(1, result, "Bind with permissive sandbox works");
 
         if (m_options.verbose) {
             printf("Network sandbox tests passed\n");

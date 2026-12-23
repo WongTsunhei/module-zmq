@@ -1,1 +1,2 @@
 test/*.qtest
+test/zmq-connection-addresses/*

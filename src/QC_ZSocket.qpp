@@ -1347,6 +1347,11 @@ const ZMQ_SNDTIMEO = ZMQ_SNDTIMEO;
     addresses they shall not be resolved and they shall be forwarded unchanged to the SOCKS
     proxy service in the client connection request message (address type \c 0x03 domain name).
 
+    Where the network is restricted by a sandbox policy, the proxy is checked as a destination of the socket's
+    connections and the option is set to the address that was checked, the proxy value may not contain a source part
+    (a <tt>";"</tt>), and a connection made from restricted code through a proxy is refused (see
+    @ref zmqendpoints_sandbox)
+
     <b>0MQ Socket Option Information</b>
     |!Property|!Description
     |Option value type|character string
@@ -2007,6 +2012,25 @@ ZSocket::setOption(int option, data value) [flags=NAMED_ARGS] {
     switch (i->second) {
         case QZOT_STR:
         case QZOT_BIN:
+            if (option == ZMQ_SOCKS_PROXY) {
+                // where the network is restricted, the connections use the address of the proxy that was checked;
+                // without a restricting policy nothing changes and the original value is passed through
+                std::string proxy;
+                bool changed = false;
+                if (zsock->checkSocksProxy(ptr, len, proxy, changed, xsink)) {
+                    return QoreValue();
+                }
+                if (changed) {
+                    rc = zsock->setSocketOption(option, proxy.c_str(), proxy.size());
+                } else if (!len) {
+                    // clearing the proxy: libzmq clears the option with a null pointer and refuses an empty non-null
+                    // value, so pass a null pointer here
+                    rc = zsock->setSocketOption(option, nullptr, 0);
+                } else {
+                    rc = zsock->setSocketOption(option, ptr, len);
+                }
+                break;
+            }
             rc = zsock->setSocketOption(option, ptr, len);
             break;
 
@@ -2271,9 +2295,7 @@ nothing ZSocket::unbind(string[doc] format, ...) {
     if (*xsink)
         return QoreValue();
 
-    int rc = zmq_unbind(**zsock, str->c_str());
-    if (rc < 0)
-        zmq_error(xsink, "ZSOCKET-UNBIND-ERROR", "error in ZSocket::unbind(\"%s\")", str->c_str());
+    zsock->unbind(xsink, str->c_str());
 }
 
 //! Connects the socket to a formatted @ref zmqendpointsguide "endpoint"
@@ -2330,9 +2352,7 @@ nothing ZSocket::disconnect(string[doc] format, ...) {
     if (*xsink)
         return QoreValue();
 
-    int rc = zmq_disconnect(**zsock, str->c_str());
-    if (rc < 0)
-        zmq_error(xsink, "ZSOCKET-DISCONNECT-ERROR", "error in ZSocket::disconnect(\"%s\")", str->c_str());
+    zsock->disconnect(xsink, str->c_str());
 }
 
 //! Attaches the socket to zero or more @ref zmqendpointsguide "endpoints"

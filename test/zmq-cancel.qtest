@@ -90,6 +90,7 @@ class ZmqCancelTest inherits QUnit::Test {
     interruptStaticPoll() {
         SandboxManager sm();
         sm.setNetworkDefaultPolicy(True);
+        sm.setNetworkBindDefaultPolicy(True);  # binds are gated by the bind policy, which defaults to deny
         Program p(PO_NEW_STYLE);
         p.setSandboxManager(sm);
         p.loadModule("zmq");
@@ -125,19 +126,23 @@ class ZmqCancelTest inherits QUnit::Test {
         foreach bool allow in (True, False) {
             SandboxManager sm();
             sm.setNetworkDefaultPolicy(allow);
+            # binds are checked against the bind policy; set it to match so an allowed bind is not denied by default
+            sm.setNetworkBindDefaultPolicy(allow);
             Program p(PO_NEW_STYLE);
             p.setSandboxManager(sm);
             p.loadModule("zmq");
             p.parse("string sub run(string endpoint) { ZContext zctx(); ZSocketPull reader(zctx, endpoint); "
                 "return reader.endpoint(); }", "zmq-sandbox-bind");
-            foreach string endpoint in ("@tcp://127.0.0.1:*", "@tcp://localhost:*") {
-                if (allow) {
-                    assertRegex("^tcp://127\\.0\\.0\\.1:[0-9]+$", p.callFunction("run", endpoint), endpoint);
-                } else {
-                    # the denial of the address is raised
-                    assertThrows("NETWORK-ACCESS-DENIED", "denied by security policy \\(default deny\\)",
-                        \p.callFunction(), ("run", endpoint), endpoint);
-                }
+            # a numeric address is used as given; a host name as a bind address is refused where binding is restricted
+            # (libzmq would take it as an interface name), so the two endpoints are refused for different reasons
+            if (allow) {
+                assertRegex("^tcp://127\\.0\\.0\\.1:[0-9]+$", p.callFunction("run", "@tcp://127.0.0.1:*"));
+                assertRegex("^tcp://127\\.0\\.0\\.1:[0-9]+$", p.callFunction("run", "@tcp://localhost:*"));
+            } else {
+                assertThrows("NETWORK-ACCESS-DENIED", "denied by security policy \\(default deny\\)",
+                    \p.callFunction(), ("run", "@tcp://127.0.0.1:*"), "numeric bind denied");
+                assertThrows("NETWORK-ACCESS-DENIED", \p.callFunction(), ("run", "@tcp://localhost:*"),
+                    "host-name bind refused");
             }
         }
     }
@@ -192,6 +197,7 @@ class ZmqCancelTest inherits QUnit::Test {
     interruptRecv() {
         SandboxManager sm();
         sm.setNetworkDefaultPolicy(True);
+        sm.setNetworkBindDefaultPolicy(True);  # binds are gated by the bind policy, which defaults to deny
         Program p(PO_NEW_STYLE);
         p.setSandboxManager(sm);
         p.loadModule("zmq");
