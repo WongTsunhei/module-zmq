@@ -90,6 +90,8 @@ class ZmqCancelTest inherits QUnit::Test {
     interruptStaticPoll() {
         SandboxManager sm();
         sm.setNetworkDefaultPolicy(True);
+        # binds have a policy of their own, and are denied until it is set (qore#9158)
+        sm.setNetworkBindDefaultPolicy(True);
         Program p(PO_NEW_STYLE);
         p.setSandboxManager(sm);
         p.loadModule("zmq");
@@ -125,6 +127,8 @@ class ZmqCancelTest inherits QUnit::Test {
         foreach bool allow in (True, False) {
             SandboxManager sm();
             sm.setNetworkDefaultPolicy(allow);
+            # binds have a policy of their own, and are denied until it is set (qore#9158)
+            sm.setNetworkBindDefaultPolicy(allow);
             Program p(PO_NEW_STYLE);
             p.setSandboxManager(sm);
             p.loadModule("zmq");
@@ -192,6 +196,8 @@ class ZmqCancelTest inherits QUnit::Test {
     interruptRecv() {
         SandboxManager sm();
         sm.setNetworkDefaultPolicy(True);
+        # binds have a policy of their own, and are denied until it is set (qore#9158)
+        sm.setNetworkBindDefaultPolicy(True);
         Program p(PO_NEW_STYLE);
         p.setSandboxManager(sm);
         p.loadModule("zmq");
@@ -325,6 +331,8 @@ class ZmqCancelTest inherits QUnit::Test {
     interruptSend() {
         SandboxManager sm();
         sm.setNetworkDefaultPolicy(True);
+        # binds have a policy of their own, and are denied until it is set (qore#9158)
+        sm.setNetworkBindDefaultPolicy(True);
         Program p(PO_NEW_STYLE);
         p.setSandboxManager(sm);
         p.loadModule("zmq");

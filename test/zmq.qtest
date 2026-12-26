@@ -590,6 +590,9 @@ class ZmqTest inherits QUnit::Test {
         port = writer.bind("tcp://127.0.0.1:0");
         # issue #2944: test ZSocketSub.subscribe()
         ZSocketSub reader(zctx);
+        # the publisher is closed first below, and the reader then connects again and again with its subscription as a
+        # pending message: without this, the process waits for its linger period (2 minutes at most) before it ends
+        reader.setOption(ZMQ_LINGER, 0);
         reader.connect(writer.endpoint());
         reader.subscribe(Subscription);
 
@@ -1335,6 +1338,8 @@ class ZmqTest inherits QUnit::Test {
         # Allow network access since this test is only about interrupt functionality
         SandboxManager sm();
         sm.setNetworkDefaultPolicy(True);
+        # binds have a policy of their own, and are denied until it is set (qore#9158)
+        sm.setNetworkBindDefaultPolicy(True);
         p.setSandboxManager(sm);
 
         # Queue for communication with the sandboxed program
@@ -1475,6 +1480,8 @@ class ZmqTest inherits QUnit::Test {
         # Test that allowed operations work
         SandboxManager sm3();
         sm3.setNetworkDefaultPolicy(True);  # Allow all by default
+        # binds have a policy of their own, and are denied until it is set (qore#9158)
+        sm3.setNetworkBindDefaultPolicy(True);
         Program p3(PO_NEW_STYLE | PO_STRICT_ARGS | PO_REQUIRE_TYPES);
         p3.loadModule("zmq");
         p3.parse("
