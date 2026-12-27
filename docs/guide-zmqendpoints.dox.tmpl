@@ -79,9 +79,10 @@
       against it), so the connection cannot be made to name only the address that was checked
     - \c vmci://, \c tipc://, \c norm:// and unknown transports: the address that libzmq would use cannot be checked
 
-    @par The @ref Qore::ZMQ::ZMQ_SOCKS_PROXY "ZMQ_SOCKS_PROXY" option
-    Where the network is restricted and the option is set, the proxy is checked as a destination of the socket's
-    connections and the option is set to the checked address; a proxy value with a source part (a \c ";") is refused.
+    @par The ZMQ_SOCKS_PROXY option
+    Where the network is restricted and the @ref Qore::ZMQ::ZMQ_SOCKS_PROXY "ZMQ_SOCKS_PROXY" option is set, the proxy is
+    checked as a destination of the socket's connections and the option is set to the checked address; a proxy value with
+    a source part (a \c ";") is refused.
     A connection from restricted code is refused whenever a SOCKS proxy is set, whoever set it (trusted code included),
     because the proxy, not this process, would open the connection to an address that was not checked here.
 
