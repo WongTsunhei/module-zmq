@@ -17,14 +17,79 @@
 
     @section zmqendpoints_tcp Binding TCP Endpoints
 
-    <tt>tcp://</tt> endpoints support binding on a random free port if you specify the port number as \c "*", \c "!", or \c 0 and support binding on all interfaces if you specify the interface or host name as \c "*".
+    <tt>tcp://</tt> endpoints support binding on a random free port if you specify the port number as \c "*" or \c 0 and support binding on all interfaces if you specify the interface or host name as \c "*".
 
     <b>Examples</b>
     |!Endpoint|!Description
     |<tt>@@tcp://127.0.0.1:0</tt>|bind to random port on localhost
     |<tt>@@tcp://127.0.0.1:*</tt>|bind to random port on localhost
-    |<tt>@@tcp://127.0.0.1:!</tt>|bind to random port on localhost
     |<tt>@@tcp://0.0.0.0:0</tt>|bind to random port on all interfaces
     |<tt>@@tcp://0.0.0.0:*</tt>|bind to random port on all interfaces
-    |<tt>@@tcp://0.0.0.0:!</tt>|bind to random port on all interfaces
+
+    @section zmqendpoints_sandbox Endpoints with a Sandbox
+
+    When code that a sandbox governs connects or binds a socket, a connection or bind uses the address that was
+    checked.  The rules below apply only where the relevant policy restricts the code; without a sandbox, and where the
+    policy does not restrict the operation, endpoints are given to libzmq unchanged.
+
+    @par The network bind policy
+    Under a sandbox, a socket bind is checked against the network bind policy, which at the default level denies binds
+    even when connections are allowed.  This is the %Qore network bind-policy default, not specific to this module.
+    Code that needs to bind under a sandbox must be granted a bind permission or call \c setNetworkBindDefaultPolicy(True)
+    on the sandbox manager; while binds are denied, \c ipc://, \c pgm://, \c epgm:// and connections through a SOCKS
+    proxy are refused as well.
+
+    @par Connection destinations (host names)
+    For the host of a \c tcp:// or \c udp:// connection, every address of a host name must be allowed by the sandbox
+    (one address that is denied denies the endpoint); the check is given the host name and each address, so that
+    allowed host patterns apply.  The endpoint given to libzmq names the first of these addresses that the socket can
+    use (an IPv6 address only with @ref Qore::ZMQ::ZMQ_IPV6 "ZMQ_IPV6"), so libzmq connects to it from the first
+    connection on, also each time that it reconnects; a name whose addresses change later is not looked up again.  A
+    numeric address is checked and the checked address is the one used (libzmq's own normalisation, such as of
+    <tt>127.1</tt>, a leading-zero port or a bracketed literal, is applied to the checked address).
+
+    @par Ports, addresses and IPv6 zones
+    So that the address and port the sandbox checks are the address and port libzmq uses, the endpoint is parsed as
+    libzmq parses it and the checked endpoint is rebuilt from the parsed parts.  The port must be a plain number from 0
+    to 65535 (a bind may also use \c "*"); anything else is refused where the operation is restricted.  An IPv6 address
+    must be in brackets and close them before the port, a numeric IPv6 address needs @ref Qore::ZMQ::ZMQ_IPV6 "ZMQ_IPV6",
+    and the zone of a scoped address is kept.  An endpoint that is too long for libzmq to report back, and an endpoint
+    with more than one \c ";", are refused.  Each refusal names its reason in the error text.
+
+    @par Local addresses (binds and source addresses)
+    A bind address, and the source address of a connection (<tt>tcp://</tt><i>source</i><tt>;</tt><i>host</i><tt>:</tt><i>port</i>)
+    or the interface of a \c udp:// endpoint (<tt>udp://</tt><i>interface</i><tt>;</tt><i>group</i><tt>:</tt><i>port</i>),
+    must be a numeric address or \c "*" where binding is restricted; a name is refused, because libzmq takes the text
+    as an interface name before it resolves it as a host name, and the check can neither tell one from the other nor
+    know which address libzmq would use.  \c "*" and an unspecified IPv6 address (<tt>[::]</tt>, however it is written)
+    bind the same socket and are checked the same way, as the address libzmq really binds given the socket's
+    @ref Qore::ZMQ::ZMQ_IPV6 "ZMQ_IPV6" option: with \c ZMQ_IPV6 set this is a dual-stack socket, so both \c "::" and
+    \c 0.0.0.0 must be allowed (a policy that allows one but not the other refuses the bind); with \c ZMQ_IPV6 unset it
+    is \c 0.0.0.0.  A \c udp:// bind whose address would be a multicast group, or that names an interface, is refused,
+    because the address libzmq would bind is not the one given.
+
+    @par Refused transports
+    The following are refused where the network (or, for \c ipc://, the network or the filesystem) is restricted,
+    because the address that libzmq would use cannot be checked so that only the checked address is used; the reason is
+    named in the error text:
+    - \c ipc:// (a Unix domain socket): the path that libzmq would bind or connect cannot be checked so that only the
+      checked path is used
+    - \c pgm:// and \c epgm:// (multicast): the interface and the group that libzmq would use cannot be checked
+    - \c ws:// and \c wss:// (WebSocket): the host is carried in the request (and \c wss:// checks the TLS server name
+      against it), so the connection cannot be made to name only the address that was checked
+    - \c vmci://, \c tipc://, \c norm:// and unknown transports: the address that libzmq would use cannot be checked
+
+    @par The @ref Qore::ZMQ::ZMQ_SOCKS_PROXY "ZMQ_SOCKS_PROXY" option
+    Where the network is restricted and the option is set, the proxy is checked as a destination of the socket's
+    connections and the option is set to the checked address; a proxy value with a source part (a \c ";") is refused.
+    A connection from restricted code is refused whenever a SOCKS proxy is set, whoever set it (trusted code included),
+    because the proxy, not this process, would open the connection to an address that was not checked here.
+
+    @par disconnect() and unbind()
+    When a sandbox rewrote an endpoint (for example a host name to a numeric address, or \c "*" to the endpoint libzmq
+    reported for the bind), @ref Qore::ZMQ::ZSocket::disconnect() "ZSocket::disconnect()" and
+    @ref Qore::ZMQ::ZSocket::unbind() "ZSocket::unbind()" accept the endpoint as it was given, using the endpoint that
+    was actually used (a per-socket map records the difference).  An endpoint the sandbox did not rewrite follows
+    libzmq's own rules, and @ref Qore::ZMQ::ZSocket::endpoint() "ZSocket::endpoint()" returns the
+    endpoint that was used.
 */

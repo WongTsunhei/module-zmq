@@ -5,7 +5,7 @@
 
     Qore Programming Language
 
-    Copyright (C) 2017 - 2020 Qore Technologies, s.r.o.
+    Copyright (C) 2017 - 2026 Qore Technologies, s.r.o.
 
     This library is free software; you can redistribute it and/or
     modify it under the terms of the GNU Lesser General Public
@@ -31,6 +31,7 @@
 #include "QC_ZContext.h"
 
 #include <atomic>
+#include <map>
 #include <string>
 
 #ifndef DEBUG
@@ -71,6 +72,26 @@ public:
 
     // returns -1 for error (exception raised), 0 for OK
     DLLLOCAL int connect(ExceptionSink *xsink, const char* endpoint, const char* err = "ZSOCKET-CONNECT-ERROR");
+
+    //! disconnects an endpoint given to connect() or the endpoint that it used; returns -1 for error, 0 for OK
+    DLLLOCAL int disconnect(ExceptionSink* xsink, const char* endpoint) {
+        return endEndpoint(xsink, endpoint, false);
+    }
+
+    //! unbinds an endpoint given to bind() or the endpoint that it bound; returns -1 for error, 0 for OK
+    DLLLOCAL int unbind(ExceptionSink* xsink, const char* endpoint) {
+        return endEndpoint(xsink, endpoint, true);
+    }
+
+    //! checks the value of the ZMQ_SOCKS_PROXY option and gives the value to set
+    /** With a restricting network policy, the proxy is checked as a destination and \a out names the address that was
+        checked, with \a changed set to true.  Without a restricting policy nothing changes: \a changed is left false
+        and the caller must set the option with the original pointer and length (so that clearing the proxy with a
+        null pointer is passed through to libzmq unchanged).
+
+        @return 0 for OK, -1 for error (exception raised)
+    */
+    DLLLOCAL int checkSocksProxy(const char* value, size_t len, std::string& out, bool& changed, ExceptionSink* xsink);
 
     // returns -1 for error (exception raised), 0 for OK
     DLLLOCAL int setIdentity(const QoreString& id, ExceptionSink* xsink) {
@@ -205,6 +226,78 @@ protected:
 
     //! true if the socket may have sent messages (see markSent())
     std::atomic<bool> sent{false};
+
+private:
+    //! an endpoint map entry: the endpoint used for the given one, plus a unique id and a "pending" mark
+    /** While a bind() or connect() is in progress its entry is marked pending and carries a unique id; endEndpoint()
+        skips pending entries, and bind()/connect() find their own entry again by id under the lock after the library
+        call, so that the entry a bind/connect holds across the (unlocked) library call can never be erased by another
+        thread's endEndpoint() on a shared CLIENT/SERVER socket (which would be a use-after-free)
+    */
+    struct EndpointEntry {
+        std::string used;       //!< the endpoint passed to libzmq (for unbind/disconnect)
+        unsigned long id;       //!< a unique id while the entry is pending, 0 once committed
+        bool pending;           //!< true while a bind/connect is in progress
+    };
+    //! endpoints as given -> the entries that record the endpoints used for them, when a sandbox made them differ
+    typedef std::multimap<std::string, EndpointEntry> endpoint_map_t;
+
+    //! the lock for the endpoint maps
+    QoreThreadLock endpoint_lock;
+    //! the source of unique ids for pending endpoint entries (guarded by endpoint_lock)
+    unsigned long endpoint_id = 0;
+    //! connected endpoints that differ from the endpoints given
+    endpoint_map_t connected_endpoints;
+    //! bound endpoints (as reported by libzmq) that differ from the endpoints given
+    endpoint_map_t bound_endpoints;
+
+    //! reserves a pending entry (endpoint given -> used) under the lock and returns its unique id
+    DLLLOCAL unsigned long reserveEndpoint(endpoint_map_t& map, const char* endpoint, const std::string& used) {
+        AutoLocker al(endpoint_lock);
+        unsigned long id = ++endpoint_id;
+        map.insert(endpoint_map_t::value_type(endpoint, EndpointEntry{used, id, true}));
+        return id;
+    }
+
+    //! commits a pending entry found by id (optionally replacing its used value), or erases it; returns under the lock
+    /** Exception safe: the entry is marked committed (pending cleared) BEFORE its used value is replaced, and the
+        replacement is a std::string::swap (no allocation, no throw), so no throwing statement remains between the
+        library call and the commit.  A committed entry therefore never stays pending, and a live endpoint can always
+        be ended by its given text (ruling 7).  "used" is non-const because its contents are swapped in.  */
+    DLLLOCAL void finishEndpoint(endpoint_map_t& map, unsigned long id, bool keep, std::string* used) {
+        AutoLocker al(endpoint_lock);
+        for (endpoint_map_t::iterator i = map.begin(), e = map.end(); i != e; ++i) {
+            if (i->second.pending && i->second.id == id) {
+                if (!keep) {
+                    map.erase(i);
+                    return;
+                }
+                // commit first; the swap below cannot throw
+                i->second.pending = false;
+                i->second.id = 0;
+                if (used) {
+                    i->second.used.swap(*used);
+                }
+                return;
+            }
+        }
+    }
+
+    //! checks an endpoint against the sandbox and gives the endpoint to use
+    /** Without a sandbox, the endpoint is used as given.  With a sandbox, every address of a host name (or of an
+        interface name, for a local address) must be allowed, and the endpoint names the first address that the socket
+        can use, so that a connection uses the address that was checked, also when libzmq reconnects
+
+        @param endpoint the endpoint
+        @param is_bind true for a bind, false for a connection
+        @param out the endpoint to use
+
+        @return 0 for OK, -1 for error (exception raised)
+    */
+    DLLLOCAL int checkEndpoint(const char* endpoint, bool is_bind, std::string& out, ExceptionSink* xsink);
+
+    //! disconnects or unbinds an endpoint; returns -1 for error (exception raised), 0 for OK
+    DLLLOCAL int endEndpoint(ExceptionSink* xsink, const char* endpoint, bool is_bind);
 };
 
 class QoreZSockBind : public QoreZSock {

@@ -1,0 +1,319 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+%modern
+
+%prepend-module-path ${SCRIPT_DIR}/../build
+%requires QUnit
+%requires Util
+%requires FsUtil
+%requires zmq
+
+# test-exec-mode: children - every check runs in a child process (zmq-connection-addresses/child.q) that sets up its
+# own sandbox; this process only compiles the lookup stand-in and compares the children's output
+# test-platform: macos - the checks drive the OS-facing endpoint parsing, name lookup (getaddrinfo), address families
+# and socket binding of the sandboxing in the native module and libzmq
+
+%exec-class ZmqConnectionAddressesTest
+
+#! With a sandbox, a connection or bind of a socket uses the address that was checked
+/** For each ruling a refused form is tested beside an allowed form, so that a wrong fix fails rather than skips: no
+    refusal is turned into a skip.  A stand-in for the host name lookup (zmq-connection-addresses/answers.c) gives each
+    name a list of answers, one per lookup; peers listen on loopback addresses.  No name server and no ZeroMQ peer
+    outside the test are used.  Each case runs in a process of its own (zmq-connection-addresses/child.q) with the
+    stand-in preloaded.  The checks are on the refusals (error code and the reason named in the error text), on the
+    numeric endpoint that the socket would use (@ref Qore::ZMQ::ZSocket::endpoint(), set when libzmq is given the
+    endpoint, with no data exchanged) and on the number of name lookups.
+*/
+public class ZmqConnectionAddressesTest inherits QUnit::Test {
+    private {
+        TmpDir dir();
+        string module_dir;
+        int case_no = 0;
+
+        const Dir = get_script_dir() + DirSep + "zmq-connection-addresses";
+
+        #! the answers of the stand-in: each name maps to one or more addresses, with "|" separating the answers of
+        #! successive lookups and "," separating the addresses of one lookup; "~" is a scoped IPv6 answer
+        const Answers = (
+            "change.test=127.0.0.1|127.0.0.3",
+            "src.test=127.0.0.1|127.0.0.3",
+            "proxy.test=127.0.0.1|127.0.0.3",
+            "mixed.test=127.0.0.1,127.0.0.3",
+            "same.test=127.0.0.1",
+            "pair.test=127.0.0.1",
+            "order.test=127.0.0.5,127.0.0.6",
+            "other.test=127.0.0.9",
+            "six.test=::1",
+            "scope.test=~",
+        ).join(";");
+    }
+
+    constructor() : QUnit::Test("ZmqConnectionAddressesTest", "1.0", \ARGV) {
+        module_dir = dirname(get_module_hash().zmq.filename);
+        addTestCase("a connection uses the checked address (6, 8)", \testConnect());
+        addTestCase("every address of a name must be allowed (6)", \testOneDenied());
+        addTestCase("a host name rule matches because the name is checked (8)", \testNameAllowed());
+        addTestCase("the lookup uses the socket address family (5)", \testIpv6());
+        addTestCase("the port and IPv6 zone are validated (1, B1)", \testPort());
+        addTestCase("a non-restricting sandbox changes nothing (SF1)", \testNonRestricting());
+        addTestCase("\"*\" is checked in the family libzmq binds (1)", \testStar());
+        addTestCase("a local source address must be numeric (4)", \testSource());
+        addTestCase("a bind address must be numeric (4), unbind by the given endpoint (7)", \testBind());
+        addTestCase("disconnect by the given or the used endpoint (7)", \testDisconnect());
+        addTestCase("without a sandbox nothing changes", \testNoSandbox());
+        addTestCase("ws and wss are refused when the network is restricted (10)", \testWs());
+        addTestCase("ipc is refused under a network or filesystem policy (2)", \testIpc());
+        addTestCase("pgm and epgm are refused under a policy (9)", \testPgm());
+        addTestCase("a SOCKS proxy connection is refused when restricted (3, 11)", \testSocks());
+        addTestCase("more than one \";\" in an endpoint is refused (C)", \testMultiSemi());
+        addTestCase("an over-long endpoint is refused and the parse never recurses (2.5, BL1)", \testTooLong());
+        addTestCase("a udp interface must be numeric and a multicast bind is refused (1, 4)", \testUdpIface());
+        addTestCase("attach with no endpoints", \testAttachNone());
+        addTestCase("attach checks each endpoint in the list (10)", \testAttachList());
+        addTestCase("\"*\" and \"[::]\" are checked in the family libzmq binds (1, 12)", \testIpv6Unspec());
+        addTestCase("a source is checked as a bind (2, 4)", \testBindGate());
+        addTestCase("an IPv6 source must be bracketed (4)", \testSrcIpv6());
+        addTestCase("an unknown transport is refused under a policy (9)", \testUnknownTransport());
+        addTestCase("a destination name is kept when only binding is restricted (6)", \testDestFree());
+        addTestCase("ending one of two names for one address ends both (7)", \testEndpointMap());
+        addTestCase("two names for different addresses are tracked apart (7)", \testConnectIds());
+        addTestCase("a failed bind rolls back only its own record (7)", \testBindRollback());
+        addTestCase("a name the policy cannot allow is refused before any lookup (8)", \testNoLookupDenied());
+        addTestCase("trailing text after \"]\" and \"*\" as a destination are refused (1)", \testBracketStar());
+        addTestCase("the endpoint names the first usable address (6)", \testOrder());
+        addTestCase("a udp connection can be disconnected by the given text (7)", \testUdpEnd());
+        addTestCase("the bind path parses the port without recursion (BL1)", \testLongBind());
+        addTestCase("bind() returns the port endpoint() reports under a rewriting policy (7)", \testBindReturnPort());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        if (PlatformOS != "Linux") {
+            return;
+        }
+        # the host-name lookup stand-in needs a C compiler; where none is present the cases skip (environmental, like
+        # the non-Linux skip) so the test still passes in a minimal runtime, while CI builds and runs it in full
+        int wrc;
+        backquote("command -v cc", \wrc);
+        if (wrc) {
+            return;
+        }
+        int rc;
+        string out = backquote(sprintf("cc -shared -fPIC -o %s/answers.so %s/answers.c -ldl -lpthread 2>&1",
+            dir.path, Dir), \rc);
+        assertEq(0, rc, "the stand-in for the lookup is compiled: " + out);
+    }
+
+    #! runs a case in a child process and compares its result; returns the result
+    private check(string name, hash<auto> expected, *int expected_lookups) {
+        if (PlatformOS != "Linux") {
+            testSkip("the stand-in for the lookup needs Linux");
+        }
+        if (!is_file(dir.path + DirSep + "answers.so")) {
+            testSkip("the stand-in for the lookup needs a C compiler");
+        }
+        string lookups = sprintf("%s/lookups-%d", dir.path, ++case_no);
+        int rc;
+        string out = backquote(sprintf("ZMQ_TEST_ANSWERS='%s' ZMQ_TEST_LOOKUPS=%s LD_PRELOAD=%s/answers.so "
+            "QORE_MODULE_DIR='%s' timeout -k 5 60 %s -b --exec-mode=%s %s/child.q %s %s 2>&1",
+            Answers, lookups, dir.path, module_dir, QORE_ARGV[0], get_mode(), Dir, name, dir.path), \rc);
+        if (out == "RESULT {skip: True}\n") {
+            testSkip(name + ": the loopback address is not available");
+        }
+        assertEq(sprintf("RESULT %y\n", expected), out, name);
+        assertEq(0, rc, name + ": exit code");
+        if (exists expected_lookups) {
+            assertEq(expected_lookups, is_file(lookups)
+                ? (select ReadOnlyFile::readTextFile(lookups).split("\n"), $1 != "").size()
+                : 0,
+                name + ": lookups");
+        }
+    }
+
+    #! the execution mode of this process for the children
+    private string get_mode() {
+        return ENV.QORE_EXEC_MODE ?? "tiered";
+    }
+
+    testConnect() {
+        # the name is looked up once, for the check; libzmq is given the numeric address and reconnects to it
+        check("connect", {"err": "none", "first": True, "reconnected": True, "hits3": False, "endpoint": True}, 1);
+    }
+
+    testOneDenied() {
+        check("one-denied", {"err": "NETWORK-ACCESS-DENIED", "endpoint": "", "hits": False}, 1);
+    }
+
+    testNameAllowed() {
+        check("name-allowed", {"err": "none", "got": True, "literal": "NETWORK-ACCESS-DENIED"}, 1);
+    }
+
+    testIpv6() {
+        check("ipv6", {"no6": "ZMQ-ENDPOINT-ERROR", "err": "none", "got": True, "endpoint": True, "scoped": True,
+            "lit6": "ZMQ-ENDPOINT-ERROR"}, 3);
+    }
+
+    testPort() {
+        # an endpoint whose port is not a plain number is refused; a clean endpoint with the allowed port is accepted
+        # and used as given; a forbidden port is denied
+        check("port", {"badport": "ZMQ-ENDPOINT-ERROR", "badport_desc": True, "clean": "none", "clean_endpoint": True,
+            "forbidden": "NETWORK-ACCESS-DENIED"}, 0);
+    }
+
+    testNonRestricting() {
+        check("non-restricting", {"err": "none", "endpoint_unchanged": True, "got": True}, 1);
+    }
+
+    testStar() {
+        # with ZMQ_IPV6 "*" binds "::", which the policy denies; without it "*" binds 0.0.0.0, which it allows; and
+        # unbind("tcp://*:*") uses the reported endpoint recorded for the bind
+        check("star", {"four": "none", "four_endpoint": True, "unbind": "none", "six": "NETWORK-ACCESS-DENIED",
+            "six_denied": True}, 0);
+    }
+
+    testSource() {
+        check("source", {"numeric": "none", "numeric_endpoint": True, "iface": "NETWORK-ACCESS-DENIED",
+            "iface_desc": True, "hostname": "NETWORK-ACCESS-DENIED", "iface_endpoint": ""}, 1);
+    }
+
+    testBind() {
+        check("bind", {"err": "none", "endpoint": True, "reached": True, "unbind": "none",
+            "again": "ZSOCKET-UNBIND-ERROR", "iface": "NETWORK-ACCESS-DENIED", "hostname": "NETWORK-ACCESS-DENIED",
+            "iface_endpoint": ""}, 0);
+    }
+
+    testDisconnect() {
+        # lookups are not asserted: a repeat disconnect of a name that is no longer recorded is resolved by libzmq
+        check("disconnect", {"given": "none", "again": "ZSOCKET-DISCONNECT-ERROR", "by_used": "none",
+            "gone": "ZSOCKET-DISCONNECT-ERROR"});
+    }
+
+    testNoSandbox() {
+        check("no-sandbox", {"got": True, "endpoint": True, "disconnect": "none"}, 1);
+    }
+
+    testWs() {
+        # ws:// and wss:// are refused under a restricting policy; where the network is not restricted ws:// is used
+        # as given.  No lookup is done (the refusal is before any lookup).
+        check("ws", {"ws": "NETWORK-ACCESS-DENIED", "ws_desc": True, "wss": "NETWORK-ACCESS-DENIED",
+            "ws_open": "none", "ws_open_endpoint": True}, 0);
+    }
+
+    testIpc() {
+        check("ipc", {"net": "NETWORK-ACCESS-DENIED", "net_desc": True, "fs": "NETWORK-ACCESS-DENIED", "open": "none",
+            "open_endpoint": True}, 0);
+    }
+
+    testPgm() {
+        check("pgm", {"restricted": "NETWORK-ACCESS-DENIED", "restricted_desc": True, "open_refused": False}, 0);
+    }
+
+    testSocks() {
+        check("socks", {"set": "none", "option": "127.0.0.1:1080", "set_denied": "NETWORK-ACCESS-DENIED",
+            "set_semi": "NETWORK-ACCESS-DENIED", "set_semi_desc": True,
+            "set_at": "NETWORK-ACCESS-DENIED", "set_at_novalue": True,
+            "conn": "NETWORK-ACCESS-DENIED", "conn_desc": True, "no_proxy": "none", "no_proxy_endpoint": True,
+            "long_conn": "NETWORK-ACCESS-DENIED", "proxy_inproc": "none"}, 2);
+    }
+
+    testMultiSemi() {
+        # a single source part is looked up once (the source is numeric; the destination name is resolved once)
+        check("multi-semi", {"two": "ZMQ-ENDPOINT-ERROR", "two_desc": True, "one": "none", "one_endpoint": True}, 1);
+    }
+
+    testTooLong() {
+        check("too-long", {"long_ep": "ZMQ-ENDPOINT-ERROR", "long_desc": True, "no_policy": "none", "inproc": "none"},
+            0);
+    }
+
+    testUdpIface() {
+        check("udp-iface", {"numeric": "none", "iface": "NETWORK-ACCESS-DENIED", "port": "ZMQ-ENDPOINT-ERROR",
+            "port_desc": True, "mbind": "NETWORK-ACCESS-DENIED", "gbind": "NETWORK-ACCESS-DENIED",
+            "gbind_desc": True});
+    }
+
+    testAttachNone() {
+        check("attach-none", {"done": True}, 0);
+    }
+
+    testAttachList() {
+        # the allowed list connects (same.test looked up once, 127.0.0.1 numeric); a denied member refuses the call
+        check("attach-list", {"ok": "none", "got": True, "endpoint": True, "denied": "NETWORK-ACCESS-DENIED"}, 2);
+    }
+
+    testIpv6Unspec() {
+        # with ZMQ_IPV6 "*" and the unspecified IPv6 address (all spellings, and as a source) bind a dual-stack socket,
+        # so the denied IPv4 wildcard refuses them; a policy that allows both wildcards binds "[::]"
+        check("ipv6-unspec", {"star": "NETWORK-ACCESS-DENIED", "brackets": "NETWORK-ACCESS-DENIED",
+            "colons": "NETWORK-ACCESS-DENIED", "compressed": "NETWORK-ACCESS-DENIED", "source": "NETWORK-ACCESS-DENIED",
+            "ok": "none", "ok_endpoint": True}, 0);
+    }
+
+    testBindGate() {
+        # a source on loopback is refused where binds are denied; the same connect without a source is made; a numeric
+        # bind is refused
+        check("bind-gate", {"source": "NETWORK-ACCESS-DENIED", "nosource": "none", "got": True,
+            "bind": "NETWORK-ACCESS-DENIED"}, 0);
+    }
+
+    testSrcIpv6() {
+        check("src-ipv6", {"unbracketed": "ZMQ-ENDPOINT-ERROR", "bracketed": "none", "bracketed_endpoint": True}, 0);
+    }
+
+    testUnknownTransport() {
+        check("unknown-transport", {"unknown": "NETWORK-ACCESS-DENIED", "inproc": "none"}, 0);
+    }
+
+    testDestFree() {
+        # connections are free, so the destination name is left as given (not rewritten); a bind is still refused
+        check("dest-free", {"conn": "none", "endpoint_unchanged": True, "bind": "NETWORK-ACCESS-DENIED"});
+    }
+
+    testEndpointMap() {
+        # ending the first name ends the shared connection and both records, so ending the other fails until a fresh
+        # connection is made
+        check("endpoint-map", {"first": "none", "other": "ZSOCKET-DISCONNECT-ERROR", "again": "none"});
+    }
+
+    testConnectIds() {
+        check("connect-ids", {"dis_b": "none", "dis_a": "none"});
+    }
+
+    testBindRollback() {
+        check("bind-rollback", {"ok": "none", "failed": "ZSOCKET-BIND-ERROR", "unbind": "none"}, 0);
+    }
+
+    testNoLookupDenied() {
+        # the name is refused before any lookup: no name reaches the resolver
+        check("no-lookup-denied", {"denied": "NETWORK-ACCESS-DENIED"}, 0);
+    }
+
+    testBracketStar() {
+        check("bracket-star", {"trailing": "ZMQ-ENDPOINT-ERROR", "star": "ZMQ-ENDPOINT-ERROR", "star_desc": True,
+            "numeric": "none", "numeric_endpoint": True}, 0);
+    }
+
+    testOrder() {
+        check("order", {"err": "none", "endpoint": True}, 1);
+    }
+
+    testUdpEnd() {
+        check("udp-end", {"conn": "none", "disc": "none"}, 0);
+    }
+
+    testLongBind() {
+        check("long-bind", {"range": "ZMQ-ENDPOINT-ERROR", "range_desc": True, "huge_bounded": True}, 0);
+    }
+
+    testBindReturnPort() {
+        # the port bind() returns must equal the port endpoint() reports: the exception-safe commit swaps the reported
+        # endpoint into the map (emptying the local copy), so the port is read before the commit, not after - after,
+        # a dynamic port whose address the policy rewrote ("*" -> 0.0.0.0, "127.1" -> 127.0.0.1) came back as 0.  A
+        # given port in a rewritten form comes back as that very port.  No host-name lookup is done (0 lookups).
+        check("bind-return-port", {"wild": "none", "wild_match": True, "lit": "none", "lit_match": True,
+            "given": "none", "given_match": True}, 0);
+    }
+}
