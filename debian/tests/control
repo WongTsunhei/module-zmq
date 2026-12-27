@@ -1,5 +1,6 @@
 Tests: runtime
-Depends: qore-zmq-module, qore
+# gcc is needed by tests that compile a small C helper at run time (e.g. zmq-connection-addresses)
+Depends: qore-zmq-module, qore, gcc, libc6-dev
 # QUnit writes progress messages to stderr even when every assertion passes.
 Restrictions: allow-stderr
 

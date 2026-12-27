@@ -7,6 +7,10 @@ export QORE_MODULE_DIR=$(/usr/bin/qore --module-path)
 export QORE_MODULE_DIR_ONLY=1
 feature_test=$(pwd)/debian/tests/features
 cp test/*.qtest "$AUTOPKGTEST_TMP/"
+# some tests have a data directory beside them (compiled helpers, child scripts); copy those too
+for d in test/*/; do
+    [ -d "$d" ] && cp -r "$d" "$AUTOPKGTEST_TMP/"
+done
 cd "$AUTOPKGTEST_TMP"
 /usr/bin/qore "$feature_test"
 for test in *.qtest; do

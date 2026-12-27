@@ -134,14 +134,16 @@ class ZmqCancelTest inherits QUnit::Test {
             p.loadModule("zmq");
             p.parse("string sub run(string endpoint) { ZContext zctx(); ZSocketPull reader(zctx, endpoint); "
                 "return reader.endpoint(); }", "zmq-sandbox-bind");
-            foreach string endpoint in ("@tcp://127.0.0.1:*", "@tcp://localhost:*") {
-                if (allow) {
-                    assertRegex("^tcp://127\\.0\\.0\\.1:[0-9]+$", p.callFunction("run", endpoint), endpoint);
-                } else {
-                    # the denial of the address is raised
-                    assertThrows("NETWORK-ACCESS-DENIED", "denied by security policy \\(default deny\\)",
-                        \p.callFunction(), ("run", endpoint), endpoint);
-                }
+            # a numeric address is used as given; a host name as a bind address is refused where binding is restricted
+            # (libzmq would take it as an interface name), so the two endpoints are refused for different reasons
+            if (allow) {
+                assertRegex("^tcp://127\\.0\\.0\\.1:[0-9]+$", p.callFunction("run", "@tcp://127.0.0.1:*"));
+                assertRegex("^tcp://127\\.0\\.0\\.1:[0-9]+$", p.callFunction("run", "@tcp://localhost:*"));
+            } else {
+                assertThrows("NETWORK-ACCESS-DENIED", "denied by security policy \\(default deny\\)",
+                    \p.callFunction(), ("run", "@tcp://127.0.0.1:*"), "numeric bind denied");
+                assertThrows("NETWORK-ACCESS-DENIED", \p.callFunction(), ("run", "@tcp://localhost:*"),
+                    "host-name bind refused");
             }
         }
     }

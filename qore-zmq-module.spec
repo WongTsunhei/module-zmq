@@ -102,6 +102,7 @@ install -d %{buildroot}%{_docdir}/%{name}-doc
 cp -a build/docs/zmq/html %{buildroot}%{_docdir}/%{name}-doc/
 install -d %{buildroot}%{_docdir}/%{name}-doc/examples/test
 install -m644 test/*.qtest %{buildroot}%{_docdir}/%{name}-doc/examples/test/
+cp -a test/zmq-connection-addresses %{buildroot}%{_docdir}/%{name}-doc/examples/test/
 hardlink -t -O %{buildroot}%{_docdir}/%{name}-doc
 %endif
 %check

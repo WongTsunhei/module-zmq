@@ -5,6 +5,18 @@
     @tableofcontents
 
     @section zmq_1_2_0 zmq Module Version 1.2.0
+    - with a sandbox, a connection or bind of a socket uses the address that was checked: every address of a host name
+      in a connection endpoint (and of the \c ZMQ_SOCKS_PROXY option) must be allowed, and libzmq is given the checked
+      numeric address, also for its reconnections; a bind, source or \c udp:// interface address must be a numeric
+      address or \c * (a host or interface name as a local address is refused), and \c ipc://, \c pgm://, \c epgm://,
+      \c ws://, \c wss:// and a connection through a SOCKS proxy are refused where the relevant policy restricts the
+      code, as the address that libzmq would use cannot be checked there (see @ref zmqendpoints_sandbox)
+    - compatibility: a sandbox at the default level denies socket binds until trusted code grants a bind permission or
+      calls \c setNetworkBindDefaultPolicy(True), also when connections are allowed; this is the %Qore network
+      bind-policy default and is not specific to this module, but code that binds under a sandbox must account for it,
+      and while binds are denied \c ipc://, \c pgm://, \c epgm:// and connections through a proxy are refused as well
+      (see @ref zmqendpoints_sandbox)
+    - fixed @ref Qore::ZMQ::ZSocket::attach() "ZSocket::attach()" with no endpoints, which crashed the process
     - a thread blocked in the module's waits (receiving, polling, a blocking send, a proxy, or the end of a context
       that waits for pending messages) no longer keeps the classes, hashdecls and enums of deleted %Qore
       \c Program objects from being freed; before, a server thread that waited for messages for the life of the process
