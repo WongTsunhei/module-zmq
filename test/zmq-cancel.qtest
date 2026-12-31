@@ -33,6 +33,7 @@ class ZmqCancelTest inherits QUnit::Test {
         addTestCase("an interrupted Program ends a send", \interruptSend());
         addTestCase("a send delivers the messages and applies the timeouts", \sendTest());
         addTestCase("a ROUTER send times out when only another peer is writable", \routerSendTimeout());
+        addTestCase("a send without a wait uses the room that the peer has made", \sendAfterDrain());
         addTestCase("a sandboxed Program binds a wildcard port", \sandboxedWildcardBind());
         set_return_value(main());
     }
@@ -483,6 +484,40 @@ class ZmqCancelTest inherits QUnit::Test {
         assertEq("e", fast.recvMsg().popStr());
         assertEq("a", slow.recvMsg().popStr());
         assertEq("b", slow.recvMsg().popStr());
+    }
+
+    # with a send timeout of zero, a send succeeds as soon as the peer has taken messages from a full queue
+    sendAfterDrain() {
+        ZContext ctx();
+        string endpoint = "inproc://send-after-drain";
+        ZSocketPull reader(ctx);
+        reader.setRecvHighWaterMark(1);
+        reader.bind(endpoint);
+        ZSocketPush writer(ctx);
+        writer.setSendHighWaterMark(1);
+        writer.connect(endpoint);
+        writer.setSendTimeout(0);
+
+        # an inproc pipe holds the sum of the send and receive high water marks
+        writer.send("a");
+        writer.send("b");
+        assertThrows("ZSOCKET-TIMEOUT-ERROR", \writer.send(), "c", "the queue is full");
+        int refused = 0;
+        for (int i = 0; i < 200; ++i) {
+            reader.recvMsg();
+            reader.recvMsg();
+            foreach string str in ("a", "b") {
+                try {
+                    writer.send(str);
+                } catch (hash<ExceptionInfo> ex) {
+                    ++refused;
+                    # keep the queue full for the next round
+                    writer.waitWrite(5s);
+                    writer.send(str);
+                }
+            }
+        }
+        assertEq(0, refused, "sends refused although the queue has room");
     }
 
     #! receives a message and returns its frames as strings

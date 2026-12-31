@@ -72,12 +72,16 @@ private:
 // waits until the send can be retried or the deadline passes
 /* the wait ends at once when the thread is cancelled or its Program is interrupted
 
+    @param retry the send has already been tried again after a wait
+
     @return 0 to retry the send, 1 if the deadline passed, -1 if an exception was raised
 */
 static int zsock_wait_output(QoreZSock* zsock, int64 deadline, bool retry, const char* err, const char* meth,
         ExceptionSink* xsink) {
     int remaining = qore_zmq_remaining_ms(deadline);
-    if (!remaining) {
+    // the send is tried once more after the first poll, also with a timeout of zero: libzmq handles in the poll that
+    // the peer has made room
+    if (retry && !remaining) {
         return 1;
     }
     // A mandatory ROUTER reports POLLOUT if any peer has room. If the selected peer is still full after
@@ -92,10 +96,7 @@ static int zsock_wait_output(QoreZSock* zsock, int64 deadline, bool retry, const
         zmq_error(xsink, err, "error in zmq_poll() in %s()", meth);
         return -1;
     }
-    if (!rc && !backoff) {
-        return 1;
-    }
-    return qore_zmq_remaining_ms(deadline) == 0 ? 1 : 0;
+    return rc || backoff ? 0 : 1;
 }
 
 // returns the send timeout of the socket in milliseconds
